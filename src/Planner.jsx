@@ -696,6 +696,7 @@ function ScheduleBlock({ schedule, holiday, top, height, totalHeight, onOpenEdit
       onTouchMove={onTouchMove}
       onTouchEnd={onTouchEnd}
       onTouchCancel={onTouchCancel}
+      onClick={(e) => e.stopPropagation()}
       style={{
         position: "absolute",
         top: visualTop + 1,
@@ -796,6 +797,7 @@ function TodoRow({ todo, top, onToggle, onOpenEdit }) {
       onTouchMove={onTouchMove}
       onTouchEnd={onTouchEnd}
       onTouchCancel={onTouchCancel}
+      onClick={(e) => e.stopPropagation()}
       className="tap"
       style={{
         position: "absolute",
@@ -845,15 +847,27 @@ function TodoRow({ todo, top, onToggle, onOpenEdit }) {
 /* ------------------------------------------------------------------ */
 /* Day column                                                          */
 /* ------------------------------------------------------------------ */
-function DayColumn({ holiday, data, onToggleTodo, onOpenEdit, onMoveSchedule }) {
+function DayColumn({ holiday, data, onToggleTodo, onOpenEdit, onMoveSchedule, onQuickAdd }) {
   const totalHeight = (END_HOUR - START_HOUR) * HOUR_H;
   const hourLines = [];
   for (let h = START_HOUR; h <= END_HOUR; h++) hourLines.push(h);
   const todoTops = useMemo(() => layoutTodos(data.schedules, data.todos), [data.schedules, data.todos]);
   const totalRecords = data.schedules.length + data.todos.length;
 
+  const handleColumnTap = (e) => {
+    if (!onQuickAdd) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const relativeY = e.clientY - rect.top;
+    const rawHour = START_HOUR + relativeY / HOUR_H;
+    const snappedHour = Math.min(Math.round(rawHour * 2) / 2, END_HOUR - 1);
+    onQuickAdd(snappedHour);
+  };
+
   return (
-    <div style={{ flex: 1, position: "relative", borderLeft: `1px solid ${COLOR.line}`, height: totalHeight }}>
+    <div
+      onClick={handleColumnTap}
+      style={{ flex: 1, position: "relative", borderLeft: `1px solid ${COLOR.line}`, height: totalHeight }}
+    >
       {hourLines.map((h, i) => (
         <div key={h} style={{ position: "absolute", top: i * HOUR_H, left: 0, right: 0, borderTop: `1px solid ${COLOR.line}` }} />
       ))}
@@ -897,7 +911,7 @@ function DayColumn({ holiday, data, onToggleTodo, onOpenEdit, onMoveSchedule }) 
 /* ------------------------------------------------------------------ */
 /* Three-day planner — synced drag-swipe header + grid                  */
 /* ------------------------------------------------------------------ */
-function ThreeDayPlanner({ windowStart, dataMap, onToggleTodo, onWindowChange, onOpenEdit, onMoveSchedule }) {
+function ThreeDayPlanner({ windowStart, dataMap, onToggleTodo, onWindowChange, onOpenEdit, onMoveSchedule, onQuickAdd }) {
   const onCommitDir = useCallback((dir) => onWindowChange(addDays(windowStart, dir * 3)), [windowStart, onWindowChange]);
   const { containerRef, dragX, phase, trackStyle, onTransitionEnd, handlers } = useDragSwipe({ onCommitDir });
 
@@ -925,6 +939,7 @@ function ThreeDayPlanner({ windowStart, dataMap, onToggleTodo, onWindowChange, o
             onToggleTodo={(todoId) => onToggleTodo(key, todoId)}
             onOpenEdit={(kind, record) => onOpenEdit(key, kind, record)}
             onMoveSchedule={(id, start, end) => onMoveSchedule(key, id, start, end)}
+            onQuickAdd={(hour) => onQuickAdd(key, hour)}
           />
         );
       })}
@@ -967,7 +982,7 @@ function ThreeDayPlanner({ windowStart, dataMap, onToggleTodo, onWindowChange, o
 /* ------------------------------------------------------------------ */
 /* Plan (daily detail) screen                                          */
 /* ------------------------------------------------------------------ */
-function DailyPlanner({ date, data, onToggleTodo, onOpenEdit, onMoveSchedule }) {
+function DailyPlanner({ date, data, onToggleTodo, onOpenEdit, onMoveSchedule, onQuickAdd }) {
   const holiday = isHoliday(date);
   const key = dateKey(date);
   return (
@@ -998,6 +1013,7 @@ function DailyPlanner({ date, data, onToggleTodo, onOpenEdit, onMoveSchedule }) 
           onToggleTodo={(id) => onToggleTodo(key, id)}
           onOpenEdit={(kind, record) => onOpenEdit(key, kind, record)}
           onMoveSchedule={(id, start, end) => onMoveSchedule(key, id, start, end)}
+          onQuickAdd={(hour) => onQuickAdd(key, hour)}
         />
       </div>
     </div>
@@ -1089,12 +1105,13 @@ function WeeklyMemo({ weekStart }) {
 /* ------------------------------------------------------------------ */
 /* Add sheet                                                            */
 /* ------------------------------------------------------------------ */
-function AddSheet({ onClose, onAddTodo, onAddSchedule, defaultDateKey }) {
-  const [mode, setMode] = useState(null);
+function AddSheet({ onClose, onAddTodo, onAddSchedule, context }) {
+  const { dateKey: defaultDateKey, mode: initialMode = null, start: initialStart, end: initialEnd } = context;
+  const [mode, setMode] = useState(initialMode);
   const [title, setTitle] = useState("");
   const [hour, setHour] = useState(9);
-  const [start, setStart] = useState("09:00");
-  const [end, setEnd] = useState("10:00");
+  const [start, setStart] = useState(initialStart || "09:00");
+  const [end, setEnd] = useState(initialEnd || "10:00");
   const [show, setShow] = useState(false);
   const vh = useViewportHeight();
 
@@ -1475,7 +1492,7 @@ export default function Planner({ user, onSignOut }) {
   const [selectedDate, setSelectedDate] = useState(today);
   const [windowStart, setWindowStart] = useState(() => addDays(today, -(today.getDay() === 0 ? 6 : today.getDay() - 1)));
   const [tab, setTab] = useState("week");
-  const [addOpen, setAddOpen] = useState(false);
+  const [addContext, setAddContext] = useState(null); // null | { dateKey, mode?, start?, end? }
   const [fontMode, setFontMode] = useState("base");
   const [editTarget, setEditTarget] = useState(null); // { dayKey, kind: 'todo'|'schedule', record }
 
@@ -1601,6 +1618,18 @@ export default function Planner({ user, onSignOut }) {
     setSelectedDate(newStart);
   }, []);
 
+  const openQuickAdd = useCallback((key, hourDecimal) => {
+    const dayDate = new Date(`${key}T00:00:00`);
+    setSelectedDate(dayDate);
+    const endDecimal = Math.min(hourDecimal + 1, END_HOUR);
+    setAddContext({
+      dateKey: key,
+      mode: "schedule",
+      start: decimalToTime(hourDecimal),
+      end: decimalToTime(endDecimal),
+    });
+  }, []);
+
   return (
     <div
       style={{
@@ -1630,6 +1659,7 @@ export default function Planner({ user, onSignOut }) {
             onWindowChange={changeWindow}
             onOpenEdit={openEdit}
             onMoveSchedule={moveSchedule}
+            onQuickAdd={openQuickAdd}
           />
         </>
       )}
@@ -1641,6 +1671,7 @@ export default function Planner({ user, onSignOut }) {
           onToggleTodo={toggleTodo}
           onOpenEdit={openEdit}
           onMoveSchedule={moveSchedule}
+          onQuickAdd={openQuickAdd}
         />
       )}
 
@@ -1686,7 +1717,7 @@ export default function Planner({ user, onSignOut }) {
       {(tab === "week" || tab === "plan") && (
         <button
           className="tap"
-          onClick={() => setAddOpen(true)}
+          onClick={() => setAddContext({ dateKey: dateKey(selectedDate) })}
           style={{
             position: "fixed",
             right: 18,
@@ -1708,8 +1739,8 @@ export default function Planner({ user, onSignOut }) {
         </button>
       )}
 
-      {addOpen && (
-        <AddSheet onClose={() => setAddOpen(false)} onAddTodo={addTodo} onAddSchedule={addSchedule} defaultDateKey={dateKey(selectedDate)} />
+      {addContext && (
+        <AddSheet onClose={() => setAddContext(null)} onAddTodo={addTodo} onAddSchedule={addSchedule} context={addContext} />
       )}
 
       {editTarget && (
