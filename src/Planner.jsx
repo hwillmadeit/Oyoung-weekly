@@ -718,6 +718,13 @@ function ScheduleBlock({ schedule, holiday, top, height, totalHeight, onOpenEdit
         // native scroll before our JS ever gets to preventDefault() the drag. We
         // take full manual control instead (see onTouchMove above).
         touchAction: "none",
+        // Without these, a long-press is grabbed by the OS as "select text / copy"
+        // (the callout menu you see when selecting text) instead of reaching our
+        // long-press handler, which also cancels the drag before it can start.
+        WebkitUserSelect: "none",
+        userSelect: "none",
+        WebkitTouchCallout: "none",
+        WebkitTapHighlightColor: "transparent",
       }}
     >
       <div
@@ -746,8 +753,10 @@ function ScheduleBlock({ schedule, holiday, top, height, totalHeight, onOpenEdit
 
 /* ------------------------------------------------------------------ */
 /* Todo row — tap toggles done; long-press opens edit/delete sheet.     */
+/* layout="absolute" (default) is used inside the time grid; layout="flow" */
+/* renders as a normal full-width row for the standalone checklist.     */
 /* ------------------------------------------------------------------ */
-function TodoRow({ todo, top, onToggle, onOpenEdit }) {
+function TodoRow({ todo, top, onToggle, onOpenEdit, layout = "absolute" }) {
   const [pressed, setPressed] = useState(false);
   const st = useRef({ timer: null, startY: 0, longPressed: false, moved: false });
 
@@ -789,6 +798,8 @@ function TodoRow({ todo, top, onToggle, onOpenEdit }) {
     setPressed(false);
   };
 
+  const isFlow = layout === "flow";
+
   return (
     <div
       role="button"
@@ -800,24 +811,26 @@ function TodoRow({ todo, top, onToggle, onOpenEdit }) {
       onClick={(e) => e.stopPropagation()}
       className="tap"
       style={{
-        position: "absolute",
-        top,
-        height: TODO_ROW_H,
-        left: 3,
-        right: 3,
+        ...(isFlow
+          ? { position: "relative", width: "100%" }
+          : { position: "absolute", top, height: TODO_ROW_H, left: 3, right: 3 }),
         display: "flex",
         alignItems: "center",
-        gap: 4,
-        padding: "2px 2px",
-        borderRadius: 4,
+        gap: isFlow ? 8 : 4,
+        padding: isFlow ? "9px 6px" : "2px 2px",
+        borderRadius: isFlow ? 8 : 4,
         background: pressed ? COLOR.chip : "transparent",
         touchAction: "pan-y",
+        WebkitUserSelect: "none",
+        userSelect: "none",
+        WebkitTouchCallout: "none",
+        WebkitTapHighlightColor: "transparent",
       }}
     >
       <span
         style={{
-          width: 12,
-          height: 12,
+          width: isFlow ? 16 : 12,
+          height: isFlow ? 16 : 12,
           borderRadius: 999,
           border: `1.5px solid ${todo.done ? COLOR.sub : COLOR.ink}`,
           background: todo.done ? COLOR.ink : "transparent",
@@ -827,14 +840,14 @@ function TodoRow({ todo, top, onToggle, onOpenEdit }) {
           justifyContent: "center",
         }}
       >
-        {todo.done && <Check size={8} color="#fff" strokeWidth={3} />}
+        {todo.done && <Check size={isFlow ? 10 : 8} color="#fff" strokeWidth={3} />}
       </span>
       <span
         style={{
-          fontSize: 10.5,
+          fontSize: isFlow ? 13 : 10.5,
           color: todo.done ? COLOR.sub : COLOR.ink,
           opacity: todo.done ? 0.6 : 1,
-          lineHeight: 1.2,
+          lineHeight: 1.3,
           fontFamily: "var(--font-display)",
         }}
       >
@@ -852,7 +865,11 @@ function DayColumn({ holiday, data, onToggleTodo, onOpenEdit, onMoveSchedule, on
   const hourLines = [];
   for (let h = START_HOUR; h <= END_HOUR; h++) hourLines.push(h);
   const todoTops = useMemo(() => layoutTodos(data.schedules, data.todos), [data.schedules, data.todos]);
-  const totalRecords = data.schedules.length + data.todos.length;
+  // Only center a *lone todo* — it has no real duration, so nudging it doesn't
+  // misrepresent anything. A schedule block's position must always match its
+  // actual start/end against the time axis, or it looks like the time got
+  // scrambled even though the stored start/end is correct.
+  const soloTodo = data.schedules.length === 0 && data.todos.length === 1;
 
   const handleColumnTap = (e) => {
     if (!onQuickAdd) return;
@@ -873,10 +890,9 @@ function DayColumn({ holiday, data, onToggleTodo, onOpenEdit, onMoveSchedule, on
       ))}
 
       {data.schedules.map((s) => {
-        const rawTop = (timeToDecimal(s.start) - START_HOUR) * HOUR_H;
+        const top = (timeToDecimal(s.start) - START_HOUR) * HOUR_H;
         const rawH = (timeToDecimal(s.end) - timeToDecimal(s.start)) * HOUR_H;
         const height = Math.max(rawH, 20);
-        const top = totalRecords === 1 ? (totalHeight - height) / 2 : rawTop;
         return (
           <ScheduleBlock
             key={s.id}
@@ -893,7 +909,7 @@ function DayColumn({ holiday, data, onToggleTodo, onOpenEdit, onMoveSchedule, on
 
       {data.todos.map((td) => {
         const rawTop = todoTops[td.id];
-        const top = totalRecords === 1 ? (totalHeight - TODO_ROW_H) / 2 : rawTop;
+        const top = soloTodo ? (totalHeight - TODO_ROW_H) / 2 : rawTop;
         return (
           <TodoRow
             key={td.id}
@@ -1023,7 +1039,81 @@ function DailyPlanner({ date, data, onToggleTodo, onOpenEdit, onMoveSchedule, on
 /* ------------------------------------------------------------------ */
 /* Memo screen                                                         */
 /* ------------------------------------------------------------------ */
-function WeeklyMemo({ weekStart }) {
+function WeekChecklist({ weekDates, dataMap, onToggleTodo, onOpenEdit }) {
+  const days = weekDates
+    .map((d) => {
+      const key = dateKey(d);
+      const todos = (dataMap[key]?.todos || []).slice().sort((a, b) => a.hour - b.hour);
+      return { date: d, key, todos };
+    })
+    .filter((d) => d.todos.length > 0);
+
+  const total = days.reduce((sum, d) => sum + d.todos.length, 0);
+  const done = days.reduce((sum, d) => sum + d.todos.filter((t) => t.done).length, 0);
+
+  return (
+    <div style={{ marginBottom: 22 }}>
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: 6,
+          fontSize: 13,
+          fontWeight: 700,
+          color: COLOR.ink,
+          marginBottom: 10,
+          fontFamily: "var(--font-display)",
+        }}
+      >
+        <ListChecks size={14} color={COLOR.ink} strokeWidth={1.8} />
+        이번 주 체크리스트
+        {total > 0 && (
+          <span style={{ fontSize: 11, color: COLOR.sub, fontWeight: 400 }}>
+            {done}/{total} 완료
+          </span>
+        )}
+      </div>
+
+      {days.length === 0 ? (
+        <div style={{ fontSize: 12, color: COLOR.sub, padding: "4px 2px" }}>이번 주에 등록된 할 일이 없어요.</div>
+      ) : (
+        <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+          {days.map(({ date, key, todos }) => {
+            const holiday = isHoliday(date);
+            return (
+              <div key={key}>
+                <div
+                  style={{
+                    fontSize: 10.5,
+                    fontWeight: 700,
+                    color: holiday ? COLOR.red : COLOR.sub,
+                    letterSpacing: 0.4,
+                    marginBottom: 2,
+                  }}
+                >
+                  {WEEKDAY_KO[date.getDay()]} {formatMD(date)}
+                </div>
+                <div style={{ display: "flex", flexDirection: "column" }}>
+                  {todos.map((td) => (
+                    <TodoRow
+                      key={td.id}
+                      todo={td}
+                      layout="flow"
+                      onToggle={() => onToggleTodo(key, td.id)}
+                      onOpenEdit={(record) => onOpenEdit(key, "todo", record)}
+                    />
+                  ))}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function WeeklyMemo({ weekStart, weekDates, dataMap, onToggleTodo, onOpenEdit }) {
   const weekKey = dateKey(weekStart);
   const sections = [
     { key: "goal", label: "이번 주 목표", Icon: Target },
@@ -1060,6 +1150,9 @@ function WeeklyMemo({ weekStart }) {
         <div style={{ fontSize: 11, fontWeight: 700, color: COLOR.sub, letterSpacing: 1 }}>THIS WEEK</div>
         <BearDoodle size={20} color={COLOR.ink} />
       </div>
+
+      <WeekChecklist weekDates={weekDates} dataMap={dataMap} onToggleTodo={onToggleTodo} onOpenEdit={onOpenEdit} />
+
       {sections.map((s) => (
         <div key={s.key} style={{ marginBottom: 18 }}>
           <div
@@ -1130,6 +1223,14 @@ function AddSheet({ onClose, onAddTodo, onAddSchedule, context }) {
     if (mode === "todo") onAddTodo(defaultDateKey, { title, hour: Number(hour), done: false });
     if (mode === "schedule") onAddSchedule(defaultDateKey, { title, start, end });
     close();
+  };
+
+  // Keep the block's duration stable when the start time changes, so an old
+  // leftover end time can't silently create a much longer range than intended.
+  const handleStartChange = (newStart) => {
+    const duration = timeToDecimal(end) - timeToDecimal(start);
+    setStart(newStart);
+    setEnd(decimalToTime(Math.min(timeToDecimal(newStart) + (duration > 0 ? duration : 1), END_HOUR)));
   };
 
   return (
@@ -1218,7 +1319,7 @@ function AddSheet({ onClose, onAddTodo, onAddSchedule, context }) {
               <div style={{ display: "flex", gap: 10 }}>
                 <label style={{ fontSize: 12, color: COLOR.sub, flex: 1 }}>
                   시작
-                  <input type="time" value={start} onChange={(e) => setStart(e.target.value)} style={{ ...inputStyle, marginTop: 4 }} />
+                  <input type="time" value={start} onChange={(e) => handleStartChange(e.target.value)} style={{ ...inputStyle, marginTop: 4 }} />
                 </label>
                 <label style={{ fontSize: 12, color: COLOR.sub, flex: 1 }}>
                   종료
@@ -1289,6 +1390,12 @@ function RecordEditSheet({ kind, record, onClose, onSave, onDelete }) {
     else onSave({ title, start, end });
   };
 
+  const handleStartChange = (newStart) => {
+    const duration = timeToDecimal(end) - timeToDecimal(start);
+    setStart(newStart);
+    setEnd(decimalToTime(Math.min(timeToDecimal(newStart) + (duration > 0 ? duration : 1), END_HOUR)));
+  };
+
   return (
     <div
       style={{
@@ -1346,7 +1453,7 @@ function RecordEditSheet({ kind, record, onClose, onSave, onDelete }) {
             <div style={{ display: "flex", gap: 10 }}>
               <label style={{ fontSize: 12, color: COLOR.sub, flex: 1 }}>
                 시작
-                <input type="time" value={start} onChange={(e) => setStart(e.target.value)} style={{ ...inputStyle, marginTop: 4 }} />
+                <input type="time" value={start} onChange={(e) => handleStartChange(e.target.value)} style={{ ...inputStyle, marginTop: 4 }} />
               </label>
               <label style={{ fontSize: 12, color: COLOR.sub, flex: 1 }}>
                 종료
@@ -1675,7 +1782,15 @@ export default function Planner({ user, onSignOut }) {
         />
       )}
 
-      {tab === "memo" && <WeeklyMemo weekStart={weekDates[0]} />}
+      {tab === "memo" && (
+        <WeeklyMemo
+          weekStart={weekDates[0]}
+          weekDates={weekDates}
+          dataMap={dataMap}
+          onToggleTodo={toggleTodo}
+          onOpenEdit={openEdit}
+        />
+      )}
 
       {tab === "me" && (
         <div
